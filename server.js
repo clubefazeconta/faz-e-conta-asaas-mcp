@@ -1,5 +1,6 @@
 import express from 'express';
 import { timingSafeEqual } from 'node:crypto';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -8,14 +9,27 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
 
-const { ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox' } = process.env;
-if (!ASAAS_API_KEY || !MCP_ACCESS_TOKEN || MCP_ACCESS_TOKEN.length < 32) {
-  throw new Error('Configure ASAAS_API_KEY e MCP_ACCESS_TOKEN (mínimo 32 caracteres).');
+const { ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL } = process.env;
+if (!ASAAS_API_KEY) throw new Error('Configure ASAAS_API_KEY.');
+const oauthEnabled = Boolean(AUTH0_ISSUER && AUTH0_AUDIENCE && PUBLIC_BASE_URL);
+if (!oauthEnabled && (!MCP_ACCESS_TOKEN || MCP_ACCESS_TOKEN.length < 32)) {
+  throw new Error('Configure OAuth ou MCP_ACCESS_TOKEN (mínimo 32 caracteres).');
 }
+if (oauthEnabled && !/^https:\/\//.test(PUBLIC_BASE_URL)) throw new Error('PUBLIC_BASE_URL deve ser HTTPS.');
+const issuer = oauthEnabled ? AUTH0_ISSUER.replace(/\/$/, '') + '/' : undefined;
+const jwks = oauthEnabled ? createRemoteJWKSet(new URL('.well-known/jwks.json', issuer)) : undefined;
 if (!['sandbox', 'production'].includes(ASAAS_ENV)) throw new Error('ASAAS_ENV inválido');
 const base = ASAAS_ENV === 'sandbox' ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3';
 
-function authorized(req) {
+async function authorized(req) {
+  if (oauthEnabled) {
+    const token = (req.headers.authorization || '').match(/^Bearer (.+)$/)?.[1];
+    if (!token) return false;
+    try {
+      await jwtVerify(token, jwks, { issuer, audience: AUTH0_AUDIENCE, algorithms: ['RS256'] });
+      return true;
+    } catch { return false; }
+  }
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) return false;
   const a = Buffer.from(header.slice(7));
@@ -55,10 +69,16 @@ function createServer() {
   }, async ({ id }) => output(await getAsaas('/payments/' + encodeURIComponent(id))));
   return server;
 }
-app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+app.get('/health', (_req, res) => res.json({ status: 'ok', auth: oauthEnabled ? 'oauth' : 'bearer' }));
+for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) {
+  app.get(path, (_req, res) => {
+    if (!oauthEnabled) return res.sendStatus(404);
+    res.json({ resource: PUBLIC_BASE_URL.replace(/\/$/, '') + '/mcp', authorization_servers: [issuer], bearer_methods_supported: ['header'] });
+  });
+}
 app.all('/mcp', async (req, res) => {
-  if (!authorized(req)) {
-    res.set('WWW-Authenticate', 'Bearer realm="Faz e Conta MCP"');
+  if (!(await authorized(req))) {
+    res.set('WWW-Authenticate', oauthEnabled ? 'Bearer resource_metadata="' + PUBLIC_BASE_URL.replace(/\/$/, '') + '/.well-known/oauth-protected-resource/mcp"' : 'Bearer realm="Faz e Conta MCP"');
     return res.status(401).json({ error: 'Unauthorized' });
   }
   const server = createServer();
