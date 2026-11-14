@@ -9,9 +9,10 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
 
-const { ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL } = process.env;
+const { ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL, ALLOWED_AUTH0_SUB } = process.env;
 if (!ASAAS_API_KEY) throw new Error('Configure ASAAS_API_KEY.');
 const oauthEnabled = Boolean(AUTH0_ISSUER && AUTH0_AUDIENCE && PUBLIC_BASE_URL);
+if (oauthEnabled && !ALLOWED_AUTH0_SUB) throw new Error('Configure ALLOWED_AUTH0_SUB para restringir o acesso OAuth.');
 if (!oauthEnabled && (!MCP_ACCESS_TOKEN || MCP_ACCESS_TOKEN.length < 32)) {
   throw new Error('Configure OAuth ou MCP_ACCESS_TOKEN (mínimo 32 caracteres).');
 }
@@ -26,8 +27,8 @@ async function authorized(req) {
     const token = (req.headers.authorization || '').match(/^Bearer (.+)$/)?.[1];
     if (!token) return false;
     try {
-      await jwtVerify(token, jwks, { issuer, audience: AUTH0_AUDIENCE, algorithms: ['RS256'] });
-      return true;
+      const { payload } = await jwtVerify(token, jwks, { issuer, audience: AUTH0_AUDIENCE, algorithms: ['RS256'] });
+      return payload.sub === ALLOWED_AUTH0_SUB;
     } catch { return false; }
   }
   const header = req.headers.authorization || '';
