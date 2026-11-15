@@ -95,6 +95,12 @@ function createServer() {
   return server;
 }
 app.get('/health', (_req, res) => res.json({ status: 'ok', auth: oauthEnabled ? 'oauth' : 'bearer' }));
+app.get('/health/notion', async (_req, res) => {
+  // Public diagnostic returns only coarse availability, never credentials or records.
+  const status = await checkNotionAccess();
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: status.configured && status.subscribers === 'accessible' && status.payments === 'accessible' ? 'ok' : 'needs_attention', subscribers: status.subscribers === 'accessible', payments: status.payments === 'accessible' });
+});
 for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) {
   app.get(path, (_req, res) => {
     if (!oauthEnabled) return res.sendStatus(404);
