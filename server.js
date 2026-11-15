@@ -79,9 +79,38 @@ async function checkNotionAccess() {
   return result;
 }
 
+
+async function previewProductionPayments() {
+  const key = process.env.ASAAS_PRODUCTION_API_KEY;
+  if (!key) return { configured: false, message: 'Chave de producao ausente', automationActive: false };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch('https://api.asaas.com/v3/payments?limit=50&offset=0', {
+      headers: { access_token: key, accept: 'application/json', 'User-Agent': 'faz-e-conta-mcp/0.1' },
+      signal: controller.signal
+    });
+    if (!response.ok) return { configured: true, connected: false, httpStatus: response.status, automationActive: false };
+    const body = await response.json();
+    const rows = Array.isArray(body.data) ? body.data : [];
+    const recurring = rows.filter(p => Boolean(p.subscription));
+    const confirmed = recurring.filter(p => ['CONFIRMED', 'RECEIVED'].includes(p.status));
+    return {
+      configured: true, connected: true, environment: 'production',
+      sampled: rows.length, totalPaymentsReported: body.totalCount ?? null,
+      hasMore: Boolean(body.hasMore), recurringInSample: recurring.length,
+      paidRecurringInSample: confirmed.length, automationActive: false,
+      note: 'Amostra de ate 50 cobrancas; nao e uma importacao nem validacao de vinculos com Notion'
+    };
+  } catch {
+    return { configured: true, connected: false, error: 'connection_failed', automationActive: false };
+  } finally { clearTimeout(timeout); }
+}
+
 function createServer() {
   const server = new McpServer({ name: 'faz-e-conta-asaas', version: '0.1.0' });
   const output = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
+  server.tool('previsualizar_assinaturas_producao', 'Consulta somente contagens agregadas de cobranças recorrentes reais, sem criar envios nem revelar dados pessoais', {}, async () => output(await previewProductionPayments()));
   server.tool('verificar_acesso_notion', 'Verifica acesso de leitura às duas bases Notion sem expor dados pessoais nem alterar registros', {}, async () => output(await checkNotionAccess()));
   server.tool('consultar_saldo', 'Consulta saldo Asaas (somente leitura)', {}, async () => output(await getAsaas('/finance/balance')));
   server.tool('listar_cobrancas', 'Lista cobranças Asaas (somente leitura)', {
