@@ -124,6 +124,12 @@ function createServer() {
   return server;
 }
 app.get('/health', (_req, res) => res.json({ status: 'ok', auth: oauthEnabled ? 'oauth' : 'bearer' }));
+app.get('/health/asaas-production', async (_req, res) => {
+  // Only reveal connectivity, never account data or payment counts.
+  const result = await previewProductionPayments();
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: result.connected === true ? 'ok' : 'needs_attention', productionConnected: result.connected === true, automationActive: false });
+});
 app.get('/health/notion', async (_req, res) => {
   // Public diagnostic returns only coarse availability, never credentials or records.
   const status = await checkNotionAccess();
