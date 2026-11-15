@@ -9,7 +9,7 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
 
-const { ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL, ALLOWED_AUTH0_SUB } = process.env;
+const { NOTION_API_KEY, ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL, ALLOWED_AUTH0_SUB } = process.env;
 if (!ASAAS_API_KEY) throw new Error('Configure ASAAS_API_KEY.');
 const oauthEnabled = Boolean(AUTH0_ISSUER && AUTH0_AUDIENCE && PUBLIC_BASE_URL);
 if (oauthEnabled && !ALLOWED_AUTH0_SUB) throw new Error('Configure ALLOWED_AUTH0_SUB para restringir o acesso OAuth.');
@@ -56,9 +56,33 @@ async function getAsaas(path, params = {}) {
     clearTimeout(timeout);
   }
 }
+
+async function checkNotionAccess() {
+  if (!NOTION_API_KEY) return { configured: false, subscribers: 'not_checked', payments: 'not_checked' };
+  const sources = {
+    subscribers: '35cf9483ef548008aaa6000bc9d63069',
+    payments: '365f9483ef5480cfa5b8000b5ae779ac'
+  };
+  const result = { configured: true };
+  for (const [key, id] of Object.entries(sources)) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch('https://api.notion.com/v1/data_sources/' + id, {
+        headers: { Authorization: 'Bearer ' + NOTION_API_KEY, 'Notion-Version': '2025-09-03', accept: 'application/json' },
+        signal: controller.signal
+      });
+      result[key] = response.ok ? 'accessible' : response.status === 403 || response.status === 404 ? 'not_shared_or_missing' : 'http_' + response.status;
+    } catch { result[key] = 'connection_error'; }
+    finally { clearTimeout(timeout); }
+  }
+  return result;
+}
+
 function createServer() {
   const server = new McpServer({ name: 'faz-e-conta-asaas', version: '0.1.0' });
   const output = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
+  server.tool('verificar_acesso_notion', 'Verifica acesso de leitura às duas bases Notion sem expor dados pessoais nem alterar registros', {}, async () => output(await checkNotionAccess()));
   server.tool('consultar_saldo', 'Consulta saldo Asaas (somente leitura)', {}, async () => output(await getAsaas('/finance/balance')));
   server.tool('listar_cobrancas', 'Lista cobranças Asaas (somente leitura)', {
     status: z.enum(['PENDING', 'RECEIVED', 'CONFIRMED', 'OVERDUE', 'REFUNDED', 'RECEIVED_IN_CASH']).optional(),
