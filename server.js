@@ -107,9 +107,79 @@ async function previewProductionPayments() {
   } finally { clearTimeout(timeout); }
 }
 
+
+async function previewSubscriberMatches() {
+  const key = process.env.ASAAS_PRODUCTION_API_KEY;
+  if (!key || !NOTION_API_KEY) return { status: 'not_configured', automationActive: false };
+  async function readJson(url, headers) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const r = await fetch(url, { headers, signal: controller.signal });
+      if (!r.ok) throw new Error('Consulta de leitura falhou: HTTP ' + r.status);
+      return await r.json();
+    } finally { clearTimeout(timer); }
+  }
+  const asaasHeaders = { access_token: key, accept: 'application/json', 'User-Agent': 'faz-e-conta-mcp/0.1' };
+  const notionHeaders = { Authorization: 'Bearer ' + NOTION_API_KEY, 'Notion-Version': '2025-09-03', accept: 'application/json' };
+  const emails = new Map();
+  let notionCursor;
+  let notionCount = 0;
+  for (let page = 0; page < 20; page++) {
+    const url = new URL('https://api.notion.com/v1/data_sources/35cf9483ef548008aaa6000bc9d63069/query');
+    // Query is POST in the Notion API; never mutate any page.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let body;
+    try {
+      const r = await fetch(url, {
+        method: 'POST', headers: { ...notionHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ page_size: 100, ...(notionCursor ? { start_cursor: notionCursor } : {}) }),
+        signal: controller.signal
+      });
+      if (!r.ok) throw new Error('Notion query HTTP ' + r.status);
+      body = await r.json();
+    } finally { clearTimeout(timer); }
+    for (const row of body.results || []) {
+      notionCount++;
+      const email = row.properties?.Email?.email?.trim().toLowerCase();
+      if (email) emails.set(email, [...(emails.get(email) || []), row.id]);
+    }
+    if (!body.has_more) { notionCursor = null; break; }
+    notionCursor = body.next_cursor;
+  }
+  if (notionCursor) return { status: 'incomplete_notion_scan', automationActive: false };
+  let offset = 0;
+  const counts = { total: 0, matched: 0, ambiguous: 0, unmatched: 0, missingEmail: 0 };
+  let truncated = false;
+  for (let page = 0; page < 20; page++) {
+    const url = 'https://api.asaas.com/v3/customers?limit=100&offset=' + offset;
+    const body = await readJson(url, asaasHeaders);
+    const customers = body.data || [];
+    for (const customer of customers) {
+      counts.total++;
+      const email = customer.email?.trim().toLowerCase();
+      if (!email) { counts.missingEmail++; continue; }
+      const matches = emails.get(email) || [];
+      if (matches.length === 1) counts.matched++;
+      else if (matches.length > 1) counts.ambiguous++;
+      else counts.unmatched++;
+    }
+    offset += customers.length;
+    if (!body.hasMore || customers.length === 0) break;
+    if (page === 19) truncated = true;
+  }
+  return { status: truncated ? 'partial' : 'ok', notionSubscribers: notionCount,
+    asaasCustomers: counts.total, exactEmailMatches: counts.matched,
+    ambiguousEmailMatches: counts.ambiguous, noEmailMatches: counts.unmatched,
+    missingAsaasEmail: counts.missingEmail, automationActive: false,
+    note: 'Somente leitura. Contagem de clientes, nao de assinaturas ativas; nenhum vinculo foi gravado.' };
+}
+
 function createServer() {
   const server = new McpServer({ name: 'faz-e-conta-asaas', version: '0.1.0' });
   const output = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
+  server.tool('conferir_correspondencia_assinantes', 'Compara e-mails de clientes reais do Asaas com assinantes Notion, somente contagens e sem gravar dados', {}, async () => output(await previewSubscriberMatches()));
   server.tool('previsualizar_assinaturas_producao', 'Consulta somente contagens agregadas de cobranças recorrentes reais, sem criar envios nem revelar dados pessoais', {}, async () => output(await previewProductionPayments()));
   server.tool('verificar_acesso_notion', 'Verifica acesso de leitura às duas bases Notion sem expor dados pessoais nem alterar registros', {}, async () => output(await checkNotionAccess()));
   server.tool('consultar_saldo', 'Consulta saldo Asaas (somente leitura)', {}, async () => output(await getAsaas('/finance/balance')));
