@@ -194,6 +194,29 @@ function createServer() {
   return server;
 }
 app.get('/health', (_req, res) => res.json({ status: 'ok', auth: oauthEnabled ? 'oauth' : 'bearer' }));
+let matchCheckCache = null;
+let matchCheckAt = 0;
+app.get('/health/subscriber-matches', async (_req, res) => {
+  // Coarse diagnostic only; no names, emails, identifiers or exact customer counts.
+  res.set('Cache-Control', 'no-store');
+  if (matchCheckCache && Date.now() - matchCheckAt < 300000) return res.json(matchCheckCache);
+  try {
+    const result = await previewSubscriberMatches();
+    const body = {
+      status: result.status,
+      hasExactMatches: (result.exactEmailMatches || 0) > 0,
+      hasAmbiguousMatches: (result.ambiguousEmailMatches || 0) > 0,
+      hasUnmatchedCustomers: (result.noEmailMatches || 0) > 0,
+      hasCustomersWithoutEmail: (result.missingAsaasEmail || 0) > 0,
+      automationActive: false
+    };
+    matchCheckCache = body;
+    matchCheckAt = Date.now();
+    res.json(body);
+  } catch {
+    res.status(503).json({ status: 'check_failed', automationActive: false });
+  }
+});
 app.get('/health/asaas-production', async (_req, res) => {
   // Only reveal connectivity, never account data or payment counts.
   const result = await previewProductionPayments();
