@@ -284,6 +284,32 @@ function createServer() {
   }, async ({ id }) => output(await getAsaas('/payments/' + encodeURIComponent(id))));
   return server;
 }
+// Administrative endpoints are protected by the same bearer/OAuth verification as /mcp.
+// They are deliberately not accessible by opening a URL in an unauthenticated browser.
+app.get('/admin/asaas-links/preview', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!(await authorized(req))) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const result = await prepareAsaasLinks();
+    res.json({ ...result, readyToLink: result.plans.length === 3 && result.plans.every(p => p.status === 'ready') });
+  } catch {
+    res.status(503).json({ error: 'Preview failed', automationActive: false });
+  }
+});
+app.post('/admin/asaas-links/confirm', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!(await authorized(req))) return res.status(401).json({ error: 'Unauthorized' });
+  // Require a distinct affirmative confirmation, never a GET or an empty POST.
+  if (req.body?.confirmation !== 'VINCULAR_ISABEL_CRISLAINE_SILMARA') {
+    return res.status(400).json({ error: 'Explicit confirmation required', automationActive: false });
+  }
+  try {
+    const result = await linkApprovedAsaasSubscribers();
+    res.status(result.status === 'linked' ? 200 : 409).json(result);
+  } catch {
+    res.status(503).json({ error: 'Link operation failed; verify Notion before retrying', automationActive: false });
+  }
+});
 app.get('/health', (_req, res) => res.json({ status: 'ok', auth: oauthEnabled ? 'oauth' : 'bearer' }));
 let matchCheckCache = null;
 let matchCheckAt = 0;
