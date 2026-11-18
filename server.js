@@ -9,8 +9,10 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
 
-const { NOTION_API_KEY, ASAAS_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL, ALLOWED_AUTH0_SUB } = process.env;
-if (!ASAAS_API_KEY) throw new Error('Configure ASAAS_API_KEY.');
+const { NOTION_API_KEY, ASAAS_API_KEY, ASAAS_PRODUCTION_API_KEY, MCP_ACCESS_TOKEN, ASAAS_ENV = 'sandbox', AUTH0_ISSUER, AUTH0_AUDIENCE, PUBLIC_BASE_URL, ALLOWED_AUTH0_SUB } = process.env;
+if (!['sandbox', 'production'].includes(ASAAS_ENV)) throw new Error('ASAAS_ENV inválido');
+const asaasApiKey = ASAAS_ENV === 'production' ? ASAAS_PRODUCTION_API_KEY : ASAAS_API_KEY;
+if (!asaasApiKey) throw new Error(`Configure ${ASAAS_ENV === 'production' ? 'ASAAS_PRODUCTION_API_KEY' : 'ASAAS_API_KEY'}.`);
 const oauthEnabled = Boolean(AUTH0_ISSUER && AUTH0_AUDIENCE && PUBLIC_BASE_URL);
 if (oauthEnabled && !ALLOWED_AUTH0_SUB) throw new Error('Configure ALLOWED_AUTH0_SUB para restringir o acesso OAuth.');
 if (!oauthEnabled && (!MCP_ACCESS_TOKEN || MCP_ACCESS_TOKEN.length < 32)) {
@@ -19,7 +21,6 @@ if (!oauthEnabled && (!MCP_ACCESS_TOKEN || MCP_ACCESS_TOKEN.length < 32)) {
 if (oauthEnabled && !/^https:\/\//.test(PUBLIC_BASE_URL)) throw new Error('PUBLIC_BASE_URL deve ser HTTPS.');
 const issuer = oauthEnabled ? AUTH0_ISSUER.replace(/\/$/, '') + '/' : undefined;
 const jwks = oauthEnabled ? createRemoteJWKSet(new URL('.well-known/jwks.json', issuer)) : undefined;
-if (!['sandbox', 'production'].includes(ASAAS_ENV)) throw new Error('ASAAS_ENV inválido');
 const base = ASAAS_ENV === 'sandbox' ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3';
 
 async function authorized(req) {
@@ -47,7 +48,7 @@ async function getAsaas(path, params = {}) {
   try {
     const response = await fetch(url, {
       method: 'GET',
-      headers: { access_token: ASAAS_API_KEY, accept: 'application/json', 'User-Agent': 'faz-e-conta-mcp/0.1' },
+      headers: { access_token: asaasApiKey, accept: 'application/json', 'User-Agent': 'faz-e-conta-mcp/0.1' },
       signal: controller.signal
     });
     if (!response.ok) throw new Error(`Falha na consulta ao Asaas (HTTP ${response.status}).`);
